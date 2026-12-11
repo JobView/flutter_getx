@@ -80,10 +80,11 @@ class GetInstance {
     InstanceBuilderCallback<S>? builder,
   }) {
     _insert(
-        isSingleton: true,
-        name: tag,
-        permanent: permanent,
-        builder: builder ?? (() => dependency));
+      isSingleton: true,
+      name: tag,
+      permanent: permanent,
+      builder: builder ?? (() => dependency),
+    );
     return find<S>(tag: tag);
   }
 
@@ -206,6 +207,7 @@ class GetInstance {
       if (_singl[key]!.isSingleton!) {
         _singl[key]!.isInit = true;
         if (Get.smartManagement != SmartManagement.onlyBuilder) {
+          _singl[key]!.ownerRoute = RouterReportManager.currentRoute;
           RouterReportManager.reportDependencyLinkedToRoute(_getKey(S, name));
         }
       }
@@ -236,11 +238,14 @@ class GetInstance {
     }
   }
 
-  void markAsDirty<S>({String? tag, String? key}) {
+  void markAsDirty<S>({String? tag, String? key, Object? route}) {
     final newKey = key ?? _getKey(S, tag);
     if (_singl.containsKey(newKey)) {
       final dep = _singl[newKey];
-      if (dep != null && !dep.permanent) {
+      if (dep != null &&
+          !dep.permanent &&
+          dep.dependency is! GetxServiceMixin &&
+          (route == null || dep.ownerRoute == route)) {
         dep.isDirty = true;
       }
     }
@@ -345,7 +350,40 @@ class GetInstance {
   /// - [key] For internal usage, is the processed key used to register
   ///   the Instance. **don't use** it unless you know what you are doing.
   /// - [force] Will delete an Instance even if marked as `permanent`.
-  bool delete<S>({String? tag, String? key, bool force = false}) {
+  bool _disposeFactory(
+    String key,
+    _InstanceBuilderFactory builder, {
+    required bool force,
+  }) {
+    if (builder.permanent && !force) {
+      Get.log(
+        // ignore: lines_longer_than_80_chars
+        '"$key" has been marked as permanent, SmartManagement is not authorized to delete it.',
+        isError: true,
+      );
+      return false;
+    }
+
+    final i = builder.dependency;
+
+    if (i is GetxServiceMixin && !force) {
+      return false;
+    }
+
+    if (i is GetLifeCycleBase) {
+      i.onDelete();
+      Get.log('"$key" onDelete() called');
+    }
+
+    return true;
+  }
+
+  bool delete<S>({
+    String? tag,
+    String? key,
+    bool force = false,
+    Object? route,
+  }) {
     final newKey = key ?? _getKey(S, tag);
 
     if (!_singl.containsKey(newKey)) {
@@ -357,50 +395,82 @@ class GetInstance {
 
     if (dep == null) return false;
 
-    final _InstanceBuilderFactory builder;
-    if (dep.isDirty) {
-      builder = dep.lateRemove ?? dep;
-    } else {
-      builder = dep;
-    }
+    // Route-scoped disposal: only dispose the factory owned by [route]
+    // (either queued in [lateRemove] or currently at the head of [_singl]).
+    if (route != null) {
+      _InstanceBuilderFactory? parent;
+      _InstanceBuilderFactory? target = dep;
+      while (target != null && target.ownerRoute != route) {
+        parent = target;
+        target = target.lateRemove;
+      }
 
-    if (builder.permanent && !force) {
-      Get.log(
-        // ignore: lines_longer_than_80_chars
-        '"$newKey" has been marked as permanent, SmartManagement is not authorized to delete it.',
-        isError: true,
-      );
-      return false;
-    }
-    final i = builder.dependency;
-
-    if (i is GetxServiceMixin && !force) {
-      return false;
-    }
-
-    if (i is GetLifeCycleBase) {
-      i.onDelete();
-      Get.log('"$newKey" onDelete() called');
-    }
-
-    if (builder.fenix) {
-      builder.dependency = null;
-      builder.isInit = false;
-      return true;
-    } else {
-      if (dep.lateRemove != null) {
-        dep.lateRemove = null;
-        Get.log('"$newKey" deleted from memory');
+      if (target == null) {
         return false;
-      } else {
-        _singl.remove(newKey);
-        if (_singl.containsKey(newKey)) {
-          Get.log('Error removing object "$newKey"', isError: true);
-        } else {
-          Get.log('"$newKey" deleted from memory');
-        }
+      }
+
+      if (!_disposeFactory(newKey, target, force: force)) {
+        return false;
+      }
+
+      if (parent != null) {
+        parent.lateRemove = target.lateRemove;
+        Get.log('"$newKey" deleted from memory');
         return true;
       }
+
+      if (dep.lateRemove != null) {
+        _singl[newKey] = dep.lateRemove!;
+        Get.log('"$newKey" deleted from memory');
+        return true;
+      }
+
+      if (dep.fenix) {
+        dep.dependency = null;
+        dep.isInit = false;
+        dep.isDirty = false;
+        dep.ownerRoute = null;
+        return true;
+      }
+
+      _singl.remove(newKey);
+      if (_singl.containsKey(newKey)) {
+        Get.log('Error removing object "$newKey"', isError: true);
+      } else {
+        Get.log('"$newKey" deleted from memory');
+      }
+      return true;
+    }
+
+    // Direct/manual disposal: dispose the active head [dep] and also drain
+    // any queued [lateRemove] instances so nothing leaks.
+    if (!_disposeFactory(newKey, dep, force: force)) {
+      return false;
+    }
+
+    _InstanceBuilderFactory? queued = dep.lateRemove;
+    dep.lateRemove = null;
+    while (queued != null) {
+      final next = queued.lateRemove;
+      queued.lateRemove = null;
+      _disposeFactory(newKey, queued, force: force);
+      queued = next;
+    }
+
+    if (dep.fenix) {
+      dep.dependency = null;
+      dep.isInit = false;
+      dep.isDirty = false;
+      dep.ownerRoute = null;
+      return true;
+    } else {
+      _singl.remove(newKey);
+      if (_singl.containsKey(newKey)) {
+        Get.log('Error removing object "$newKey"', isError: true);
+      } else {
+        Get.log('"$newKey" deleted from memory');
+      }
+      return true;
     }
   }
 
@@ -427,11 +497,7 @@ class GetInstance {
     });
   }
 
-  void reload<S>({
-    String? tag,
-    String? key,
-    bool force = false,
-  }) {
+  void reload<S>({String? tag, String? key, bool force = false}) {
     final newKey = key ?? _getKey(S, tag);
 
     final builder = _getDependency<S>(tag: tag, key: newKey);
@@ -515,6 +581,8 @@ class _InstanceBuilderFactory<S> {
   _InstanceBuilderFactory<S>? lateRemove;
 
   bool isDirty = false;
+
+  Object? ownerRoute;
 
   String? tag;
 
