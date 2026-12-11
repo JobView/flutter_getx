@@ -28,6 +28,12 @@ String? _extractRouteName(Route? route) {
   return null;
 }
 
+bool _isManagedRoute(Route? route) {
+  return route is GetPageRoute ||
+      route is GetDialogRoute ||
+      route is GetModalBottomSheetRoute;
+}
+
 class GetObserver extends NavigatorObserver {
   final Function(Routing?)? routing;
 
@@ -75,6 +81,10 @@ class GetObserver extends NavigatorObserver {
       value.isBottomSheet = newRoute.isBottomSheet;
       value.isDialog = newRoute.isDialog;
     });
+
+    if (_isManagedRoute(route)) {
+      RouterReportManager.reportRouteWillDispose(route);
+    }
 
     // print('currentRoute.isDialog ${currentRoute.isDialog}');
 
@@ -141,7 +151,7 @@ class GetObserver extends NavigatorObserver {
       value.isDialog = currentRoute.isDialog ? false : value.isDialog;
     });
 
-    if (route is GetPageRoute) {
+    if (_isManagedRoute(route)) {
       RouterReportManager.reportRouteWillDispose(route);
     }
     routing?.call(_routeSend);
@@ -177,7 +187,7 @@ class GetObserver extends NavigatorObserver {
           currentRoute.isBottomSheet ? false : value.isBottomSheet;
       value.isDialog = currentRoute.isDialog ? false : value.isDialog;
     });
-    if (oldRoute is GetPageRoute) {
+    if (oldRoute != null && _isManagedRoute(oldRoute)) {
       RouterReportManager.reportRouteWillDispose(oldRoute);
     }
 

@@ -21,6 +21,8 @@ class RouterReportManager<T> {
 
   static Route? _current;
 
+  static Route? get currentRoute => _current;
+
   // ignore: use_setters_to_change_properties
   static void reportCurrentRoute(Route newRoute) {
     _current = newRoute;
@@ -73,7 +75,7 @@ class RouterReportManager<T> {
     }
 
     for (final element in keysToRemove) {
-      GetInstance().markAsDirty(key: element);
+      GetInstance().markAsDirty(key: element, route: disposed);
 
       //_routesKey.remove(element);
     }
@@ -102,10 +104,15 @@ class RouterReportManager<T> {
     }
 
     for (final element in keysToRemove) {
-      final value = GetInstance().delete(key: element);
+      final value = GetInstance().delete(key: element, route: routeName);
       if (value) {
         _routesKey[routeName]?.remove(element);
       }
+    }
+
+    _routesKey.remove(routeName);
+    if (_current == routeName) {
+      _current = null;
     }
 
     keysToRemove.clear();
